@@ -1,0 +1,1539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Compiler Pipeline Visualizer</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header>
+  <h1><span>⚙</span> Compiler Pipeline Visualizer</h1>
+  <div class="header-actions">
+    <div class="target-selector">
+      <label>TARGET</label>
+      <select id="target-select" onchange="setTarget(this.value)" style="background:var(--surface3);border:1px solid var(--border);color:var(--text);padding:5px 10px;border-radius:5px;font-size:0.8rem;cursor:pointer;outline:none;appearance:none;-webkit-appearance:none;padding-right:28px;background-image:url('data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2210%22 height=%226%22 viewBox=%220 0 10 6%22><path d=%22M0 0l5 6 5-6z%22 fill=%22%238b949e%22/></svg>');background-repeat:no-repeat;background-position:right 10px center;">
+        <option value="x86">x86-64 (AMD64)</option>
+        <option value="riscv">RISC-V (RV64GC)</option>
+        <option value="arm">ARM64 (AArch64)</option>
+      </select>
+    </div>
+    <button class="hbtn active" onclick="switchMainTab('tutorial')">✏ Write a Pass</button>
+    <button class="hbtn" onclick="switchMainTab('pipeline')">Pipeline</button>
+    <button class="hbtn" onclick="switchMainTab('opts')">Optimizations</button>
+    <button class="hbtn" onclick="goToLinker()">Jump to Linker →</button>
+  </div>
+</header>
+
+<!-- ══════════════════════════════════════════════ PIPELINE TAB -->
+<div class="main-panel" id="tab-pipeline">
+  <div class="pipeline-bar" id="pipeline-bar"></div>
+  <div id="target-info-banner" style="padding:6px 24px;background:rgba(88,166,255,0.05);border-bottom:1px solid var(--border);font-size:0.75rem;color:var(--muted);font-family:monospace;"></div>
+  <div id="stages-container"></div>
+</div>
+
+<!-- ══════════════════════════════════════════════ OPTIMIZATIONS TAB -->
+<div class="main-panel" id="tab-opts">
+  <div style="padding:24px">
+    <div style="margin-bottom:18px">
+      <div style="font-size:1rem;font-weight:600;color:var(--text);margin-bottom:4px">Compiler Optimization Passes</div>
+      <div style="font-size:0.83rem;color:var(--muted)">All major GCC/Clang/LLVM optimization passes — click any to see before/after IR examples.</div>
+    </div>
+    <div class="opt-search">
+      <input type="text" id="opt-search-input" placeholder="Search optimizations (e.g. 'inlining', 'loop', 'dead')..." oninput="filterOpts()">
+      <span class="opt-count" id="opt-count"></span>
+    </div>
+    <div class="opt-filter" id="opt-filter"></div>
+    <div id="opt-list"></div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════ WRITE A PASS TAB -->
+<div class="main-panel active" id="tab-tutorial">
+  <!-- Mobile sidebar toggle -->
+  <button id="tut-nav-toggle" onclick="openTutSidebar()">☰ Chapters &amp; Prerequisites</button>
+  <div id="tut-wrapper" style="display:grid;grid-template-columns:220px 1fr;height:calc(100vh - 105px)">
+
+    <!-- Sidebar nav -->
+    <div id="tut-sidebar" style="background:var(--surface);border-right:1px solid var(--border);overflow-y:auto;padding:16px 0">
+      <button id="tut-sidebar-close" onclick="closeTutSidebar()">✕ Close</button>
+      <div style="padding:8px 16px 12px;font-size:0.68rem;font-weight:700;letter-spacing:0.08em;color:var(--muted);text-transform:uppercase">Tutorial</div>
+      <div id="tut-nav"></div>
+    </div>
+
+    <!-- Content area -->
+    <div style="overflow-y:auto;padding:32px 40px;max-width:860px;-webkit-overflow-scrolling:touch" id="tut-content"></div>
+  </div>
+</div>
+
+<div style="display:none" id="tpl-store">
+<template id="tpl-start">
+<h2 style="font-size:1.4rem;margin-bottom:6px">Write Your First LLVM Optimization Pass</h2>
+<p class="tut-lead">This tutorial takes you from zero to a working, tested compiler optimization pass — even if you've never touched a compiler before. You will understand what you are doing at every step.</p>
+<div class="tut-card tut-info" style="margin-top:20px">
+  <div class="tut-card-title">What you will build</div>
+  <p>A pass that finds <code>x * 0</code> anywhere in your program and replaces it with just <code>0</code> — eliminating the useless multiplication. Simple concept, but it teaches every core technique you will use in real passes.</p>
+</div>
+<div class="tut-section-title" style="margin-top:28px">Step 1 — Check your prerequisites</div>
+<p class="tut-body">Before writing a pass, you need to understand a few concepts. Each card below is a 5-10 minute deep-dive. Click Learn on anything unfamiliar, then come back here.</p>
+<div id="prereq-grid"></div>
+<div class="tut-section-title" style="margin-top:24px">Step 2 — Follow the chapters</div>
+<p class="tut-body">Go through the chapters in order using the left sidebar. Each builds on the previous.</p>
+<div id="chapter-list"></div></template>
+<template id="tpl-what">
+<h2>What is an Optimization Pass?</h2>
+<p class="tut-lead">An optimization pass is a function that reads your program's IR, makes it faster or smaller, and writes the result back as IR. The compiler then runs dozens of such passes in sequence.</p>
+
+<div class="tut-section-title">The big picture</div>
+<div class="tut-code-block"><pre>Source code (.c)
+    ↓ clang frontend
+LLVM IR (.ll)          ← your pass reads THIS
+    ↓ your pass
+LLVM IR (improved)     ← your pass writes THIS
+    ↓ backend
+Machine code (.s / ELF)</pre></div>
+
+<div class="tut-section-title">A pass is just a C++ struct with a run() method</div>
+<p class="tut-body">That's it. No magic. The pass manager calls <code>run()</code> on your struct for each function. You inspect the IR, make changes, return whether anything changed.</p>
+<div class="tut-code-block"><pre><span class="kw">struct</span> <span class="ty">MyPass</span> : <span class="kw">public</span> <span class="ty">PassInfoMixin</span>&lt;<span class="ty">MyPass</span>&gt; {
+  <span class="ty">PreservedAnalyses</span> <span class="fn">run</span>(<span class="ty">Function</span> &amp;F, <span class="ty">FunctionAnalysisManager</span> &amp;FAM) {
+    <span class="cm">// F = one function's worth of IR
+    // FAM = ask this for analysis results (dominator tree, alias info, etc.)
+    // Return: which cached analyses are still valid after your changes</span>
+    <span class="kw">return</span> <span class="ty">PreservedAnalyses</span>::<span class="fn">all</span>(); <span class="cm">// "I changed nothing"</span>
+  }
+};</pre></div>
+
+<div class="tut-section-title">Types of passes</div>
+<table class="data-table" style="margin-bottom:16px">
+<thead><tr><th>Pass type</th><th>run() receives</th><th>Use when</th></tr></thead>
+<tbody>
+<tr><td>FunctionPass</td><td>One <code>Function&</code></td><td>Most IR transforms — starts here</td></tr>
+<tr><td>ModulePass</td><td>Whole <code>Module&</code></td><td>Cross-function transforms (inlining, LTO)</td></tr>
+<tr><td>LoopPass</td><td>One <code>Loop&</code></td><td>Loop unrolling, vectorization</td></tr>
+</tbody>
+</table>
+
+<div class="tut-card tut-tip">
+  <div class="tut-card-title">💡 Start with FunctionPass</div>
+  <p>Every optimization in this tutorial is a FunctionPass. It's the most common and easiest to understand. Once you've mastered it, LoopPass and ModulePass follow naturally.</p>
+</div></template>
+<template id="tpl-setup">
+<h2>Set Up Your Project</h2>
+<p class="tut-lead">You need: LLVM 16+, Clang, CMake 3.20+. The whole setup takes about 5 minutes.</p>
+
+<div class="tut-section-title">1. Install LLVM</div>
+<div class="tut-code-block"><pre><span class="cm"># Ubuntu / Debian</span>
+sudo apt install llvm-17-dev clang-17 cmake
+
+<span class="cm"># macOS (Homebrew)</span>
+brew install llvm@17 cmake
+echo 'export PATH="$(brew --prefix llvm@17)/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+
+<span class="cm"># Verify</span>
+llvm-config --version   <span class="cm"># should print: 17.x.x</span>
+clang --version</pre></div>
+
+<div class="tut-section-title">2. Create the project</div>
+<div class="tut-code-block"><pre>mkdir my-pass && cd my-pass
+mkdir lib include
+
+<span class="cm"># Create CMakeLists.txt:</span>
+cat &gt; CMakeLists.txt &lt;&lt; 'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(MyPass)
+find_package(LLVM 17 REQUIRED CONFIG)
+include_directories(${LLVM_INCLUDE_DIRS})
+add_library(MyPass MODULE lib/MyPass.cpp)
+target_compile_options(MyPass PRIVATE -fno-rtti)
+target_compile_features(MyPass PRIVATE cxx_std_17)
+EOF</pre></div>
+
+<div class="tut-section-title">3. Create a test input file</div>
+<div class="tut-code-block"><pre><span class="cm"># test.c — simple C with optimization opportunities</span>
+cat &gt; test.c &lt;&lt; 'EOF'
+int compute(int x, int y) {
+    int a = x * 0;   /* should become 0 */
+    int b = y * 1;   /* could stay y */
+    int c = a + b;
+    return c;
+}
+EOF
+
+<span class="cm"># Compile to IR (unoptimized — we want raw IR to transform)</span>
+clang -O0 -S -emit-llvm test.c -o test.ll
+
+<span class="cm"># Look at what you got:</span>
+cat test.ll</pre></div>
+
+<div class="tut-section-title">4. Build (empty pass for now)</div>
+<div class="tut-code-block"><pre>mkdir build && cd build
+cmake .. -DLLVM_DIR=$(llvm-config --cmakedir)
+make -j4
+<span class="cm"># → MyPass.so (or MyPass.dylib on macOS)</span></pre></div></template>
+<template id="tpl-first">
+<h2>Hello, IR! — Your First Pass</h2>
+<p class="tut-lead">Before transforming anything, let's write a pass that just <em>reads</em> the IR and prints information. This lets you get the structure right before adding the complexity of making changes.</p>
+
+<div class="tut-section-title">Create lib/MyPass.cpp</div>
+<div class="tut-code-block"><pre><span class="cm">// ── Includes ─────────────────────────────────────────────</span>
+<span class="kw">#include</span> <span class="st">"llvm/IR/Function.h"</span>       <span class="cm">// Function class</span>
+<span class="kw">#include</span> <span class="st">"llvm/IR/BasicBlock.h"</span>     <span class="cm">// BasicBlock class</span>
+<span class="kw">#include</span> <span class="st">"llvm/IR/Instructions.h"</span>   <span class="cm">// Instruction subclasses</span>
+<span class="kw">#include</span> <span class="st">"llvm/IR/PassManager.h"</span>    <span class="cm">// PassInfoMixin, PreservedAnalyses</span>
+<span class="kw">#include</span> <span class="st">"llvm/Passes/PassBuilder.h"</span> <span class="cm">// PassBuilder for registration</span>
+<span class="kw">#include</span> <span class="st">"llvm/Passes/PassPlugin.h"</span>  <span class="cm">// llvmGetPassPluginInfo</span>
+<span class="kw">#include</span> <span class="st">"llvm/Support/raw_ostream.h"</span><span class="cm">// errs(), outs()</span>
+
+<span class="kw">using namespace</span> llvm;
+
+<span class="cm">// ── Step 1: Define your pass struct ─────────────────────</span>
+<span class="kw">struct</span> <span class="ty">HelloIRPass</span> : <span class="kw">public</span> <span class="ty">PassInfoMixin</span>&lt;<span class="ty">HelloIRPass</span>&gt; {
+
+  <span class="cm">// run() is called once per function in the module</span>
+  <span class="ty">PreservedAnalyses</span> <span class="fn">run</span>(<span class="ty">Function</span> &amp;F, <span class="ty">FunctionAnalysisManager</span> &amp;) {
+
+    <span class="fn">errs</span>() &lt;&lt; <span class="st">"=== Function: "</span> &lt;&lt; F.<span class="fn">getName</span>() &lt;&lt; <span class="st">" ===\n"</span>;
+    <span class="fn">errs</span>() &lt;&lt; <span class="st">"  Parameters: "</span> &lt;&lt; F.<span class="fn">arg_size</span>() &lt;&lt; <span class="st">"\n"</span>;
+    <span class="fn">errs</span>() &lt;&lt; <span class="st">"  BasicBlocks: "</span> &lt;&lt; F.<span class="fn">size</span>() &lt;&lt; <span class="st">"\n"</span>;
+
+    <span class="cm">// Iterate every basic block</span>
+    <span class="kw">for</span> (<span class="ty">BasicBlock</span> &amp;BB : F) {
+      <span class="fn">errs</span>() &lt;&lt; <span class="st">"  Block '"</span> &lt;&lt; BB.<span class="fn">getName</span>()
+             &lt;&lt; <span class="st">"' has "</span> &lt;&lt; BB.<span class="fn">size</span>() &lt;&lt; <span class="st">" instructions\n"</span>;
+
+      <span class="cm">// Iterate every instruction in the block</span>
+      <span class="kw">for</span> (<span class="ty">Instruction</span> &amp;I : BB) {
+        <span class="fn">errs</span>() &lt;&lt; <span class="st">"    "</span>;
+        I.<span class="fn">print</span>(<span class="fn">errs</span>());   <span class="cm">// prints the IR text of this instruction</span>
+        <span class="fn">errs</span>() &lt;&lt; <span class="st">"\n"</span>;
+      }
+    }
+
+    <span class="cm">// We didn't change anything — all analyses still valid</span>
+    <span class="kw">return</span> <span class="ty">PreservedAnalyses</span>::<span class="fn">all</span>();
+  }
+};
+
+<span class="cm">// ── Step 2: Register with the pass manager ───────────────</span>
+<span class="cm">// This is the entry point opt calls when loading our .so plugin</span>
+<span class="kw">extern</span> <span class="st">"C"</span> <span class="ty">LLVM_ATTRIBUTE_WEAK</span>
+    ::<span class="ty">llvm</span>::<span class="ty">PassPluginLibraryInfo</span> <span class="fn">llvmGetPassPluginInfo</span>() {
+  <span class="kw">return</span> {
+    LLVM_PLUGIN_API_VERSION,
+    <span class="st">"HelloIR"</span>,   <span class="cm">// plugin name</span>
+    <span class="st">"v0.1"</span>,      <span class="cm">// version string</span>
+
+    <span class="cm">// This lambda runs when opt loads our plugin</span>
+    [](<span class="ty">PassBuilder</span> &amp;PB) {
+      PB.<span class="fn">registerPipelineParsingCallback</span>(
+        <span class="cm">// This lambda runs when opt sees "-passes=hello-ir"</span>
+        [](<span class="ty">StringRef</span> Name, <span class="ty">FunctionPassManager</span> &amp;FPM, <span class="kw">auto</span>) {
+          <span class="kw">if</span> (Name == <span class="st">"hello-ir"</span>) {
+            FPM.<span class="fn">addPass</span>(<span class="ty">HelloIRPass</span>());
+            <span class="kw">return true</span>;  <span class="cm">// we handled this pass name</span>
+          }
+          <span class="kw">return false</span>;   <span class="cm">// not our pass — try others</span>
+        });
+    }
+  };
+}</pre></div>
+
+<div class="tut-section-title">Build and run</div>
+<div class="tut-code-block"><pre>cd build && make -j4
+
+<span class="cm"># Run our pass on test.ll</span>
+opt -load-pass-plugin=./MyPass.so \
+    -passes="hello-ir" \
+    -disable-output \    <span class="cm"># don't write output IR — we're just printing</span>
+    ../test.ll
+
+<span class="cm"># Expected output:</span>
+<span class="cm"># === Function: compute ===</span>
+<span class="cm">#   Parameters: 2</span>
+<span class="cm">#   BasicBlocks: 1</span>
+<span class="cm">#   Block 'entry' has 7 instructions</span>
+<span class="cm">#     %x.addr = alloca i32, align 4</span>
+<span class="cm">#     ...</span></pre></div>
+
+<div class="tut-card tut-tip">
+  <div class="tut-card-title">✅ Your pass ran!</div>
+  <p>You just wrote and executed a real LLVM pass. It read the IR and printed it. Now let's make it <em>change</em> something.</p>
+</div></template>
+<template id="tpl-mulzero">
+<h2>Real Pass: MulByZero — Your First Transformation</h2>
+<p class="tut-lead">Now we make the pass actually change the IR. We'll find every <code>x * 0</code> instruction and replace it with the constant <code>0</code> — eliminating a useless multiplication.</p>
+
+<div class="tut-section-title">The plan (3 steps)</div>
+<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:20px">
+  <div style="display:flex;gap:12px;align-items:flex-start;padding:12px 14px;background:var(--surface2);border-radius:7px;border:1px solid var(--border)">
+    <span style="background:var(--blue);color:#000;font-weight:700;font-size:0.75rem;padding:2px 8px;border-radius:10px;margin-top:2px;flex-shrink:0">①</span>
+    <div><strong style="color:var(--text)">Find</strong> — iterate all instructions, identify <code>mul</code> where one operand is the constant zero</div>
+  </div>
+  <div style="display:flex;gap:12px;align-items:flex-start;padding:12px 14px;background:var(--surface2);border-radius:7px;border:1px solid var(--border)">
+    <span style="background:var(--orange);color:#000;font-weight:700;font-size:0.75rem;padding:2px 8px;border-radius:10px;margin-top:2px;flex-shrink:0">②</span>
+    <div><strong style="color:var(--text)">Replace</strong> — call <code>replaceAllUsesWith(zero)</code> to rewire all consumers of the mul result to use the constant 0 instead</div>
+  </div>
+  <div style="display:flex;gap:12px;align-items:flex-start;padding:12px 14px;background:var(--surface2);border-radius:7px;border:1px solid var(--border)">
+    <span style="background:var(--green);color:#000;font-weight:700;font-size:0.75rem;padding:2px 8px;border-radius:10px;margin-top:2px;flex-shrink:0">③</span>
+    <div><strong style="color:var(--text)">Erase</strong> — call <code>eraseFromParent()</code> to delete the now-dead mul instruction</div>
+  </div>
+</div>
+
+<div class="tut-section-title">The complete pass</div>
+<div class="tut-code-block"><pre><span class="kw">#include</span> <span class="st">"llvm/IR/Function.h"</span>
+<span class="kw">#include</span> <span class="st">"llvm/IR/Instructions.h"</span>
+<span class="kw">#include</span> <span class="st">"llvm/IR/Constants.h"</span>        <span class="cm">// ConstantInt, ConstantFP</span>
+<span class="kw">#include</span> <span class="st">"llvm/IR/PassManager.h"</span>
+<span class="kw">#include</span> <span class="st">"llvm/ADT/SmallVector.h"</span>     <span class="cm">// SmallVector</span>
+<span class="kw">#include</span> <span class="st">"llvm/Passes/PassBuilder.h"</span>
+<span class="kw">#include</span> <span class="st">"llvm/Passes/PassPlugin.h"</span>
+<span class="kw">#include</span> <span class="st">"llvm/Support/raw_ostream.h"</span>
+
+<span class="kw">using namespace</span> llvm;
+
+<span class="cm">// ── Helper: is this value the constant zero? ─────────────
+// A Value* can be: an Instruction result, a constant, an argument, etc.
+// We use dyn_cast to check if it's a ConstantInt (integer 0)
+// or ConstantFP (float 0.0)</span>
+<span class="kw">static bool</span> <span class="fn">isZeroConstant</span>(<span class="ty">Value</span> *V) {
+  <span class="kw">if</span> (<span class="kw">auto</span> *CI = <span class="fn">dyn_cast</span>&lt;<span class="ty">ConstantInt</span>&gt;(V))  <span class="cm">// integer constant?</span>
+    <span class="kw">return</span> CI-&gt;<span class="fn">isZero</span>();                     <span class="cm">// is it zero?</span>
+  <span class="kw">if</span> (<span class="kw">auto</span> *CF = <span class="fn">dyn_cast</span>&lt;<span class="ty">ConstantFP</span>&gt;(V))   <span class="cm">// float constant?</span>
+    <span class="kw">return</span> CF-&gt;<span class="fn">isZero</span>();
+  <span class="kw">return false</span>;
+}
+
+<span class="kw">struct</span> <span class="ty">MulByZeroPass</span> : <span class="kw">public</span> <span class="ty">PassInfoMixin</span>&lt;<span class="ty">MulByZeroPass</span>&gt; {
+
+  <span class="ty">PreservedAnalyses</span> <span class="fn">run</span>(<span class="ty">Function</span> &amp;F, <span class="ty">FunctionAnalysisManager</span> &amp;) {
+    <span class="ty">bool</span> Changed = <span class="kw">false</span>;
+
+    <span class="cm">// ① FIND — collect all mul-by-zero instructions
+    //
+    // IMPORTANT: Never erase instructions while iterating!
+    // Iterator would be invalidated → undefined behavior.
+    // Instead: collect them in a list, erase afterward.</span>
+    <span class="ty">SmallVector</span>&lt;<span class="ty">BinaryOperator</span>*, <span class="nm">8</span>&gt; ToReplace;
+
+    <span class="kw">for</span> (<span class="ty">BasicBlock</span> &amp;BB : F) {
+      <span class="kw">for</span> (<span class="ty">Instruction</span> &amp;I : BB) {
+
+        <span class="cm">// Is this a binary operator? (add, mul, sub, etc.)</span>
+        <span class="kw">auto</span> *BO = <span class="fn">dyn_cast</span>&lt;<span class="ty">BinaryOperator</span>&gt;(&amp;I);
+        <span class="kw">if</span> (!BO) <span class="kw">continue</span>;  <span class="cm">// not a binary op — skip</span>
+
+        <span class="cm">// Is the opcode Mul or FMul?</span>
+        <span class="kw">bool</span> isMul = (BO-&gt;<span class="fn">getOpcode</span>() == <span class="ty">Instruction</span>::Mul  <span class="cm">// integer</span>
+                   || BO-&gt;<span class="fn">getOpcode</span>() == <span class="ty">Instruction</span>::FMul); <span class="cm">// float</span>
+        <span class="kw">if</span> (!isMul) <span class="kw">continue</span>;
+
+        <span class="cm">// Is either operand zero?
+        // getOperand(0) = left side, getOperand(1) = right side</span>
+        <span class="kw">if</span> (<span class="fn">isZeroConstant</span>(BO-&gt;<span class="fn">getOperand</span>(<span class="nm">0</span>)) ||
+            <span class="fn">isZeroConstant</span>(BO-&gt;<span class="fn">getOperand</span>(<span class="nm">1</span>)))
+          ToReplace.<span class="fn">push_back</span>(BO);
+      }
+    }
+
+    <span class="cm">// ② REPLACE + ③ ERASE — after iteration is done</span>
+    <span class="kw">for</span> (<span class="ty">BinaryOperator</span> *BO : ToReplace) {
+      <span class="cm">// Create a constant zero with the same type as the mul result</span>
+      <span class="ty">Value</span> *Zero = <span class="ty">Constant</span>::<span class="fn">getNullValue</span>(BO-&gt;<span class="fn">getType</span>());
+
+      <span class="cm">// Rewire: every instruction that used BO's result now uses Zero</span>
+      BO-&gt;<span class="fn">replaceAllUsesWith</span>(Zero);
+
+      <span class="cm">// Delete the now-unused mul instruction</span>
+      BO-&gt;<span class="fn">eraseFromParent</span>();
+
+      <span class="fn">errs</span>() &lt;&lt; <span class="st">"[MulByZero] removed mul in "</span> &lt;&lt; F.<span class="fn">getName</span>() &lt;&lt; <span class="st">"\n"</span>;
+      Changed = <span class="kw">true</span>;
+    }
+
+    <span class="cm">// Tell the pass manager what we changed
+    // If we modified IR, some analyses (like value numbering) are stale</span>
+    <span class="kw">return</span> Changed
+      ? <span class="ty">PreservedAnalyses</span>::<span class="fn">none</span>()  <span class="cm">// "I changed things — re-run analyses"</span>
+      : <span class="ty">PreservedAnalyses</span>::<span class="fn">all</span>(); <span class="cm">// "nothing changed — analyses still valid"</span>
+  }
+};
+
+<span class="cm">// Registration — same pattern as before, different pass name</span>
+<span class="kw">extern</span> <span class="st">"C"</span> <span class="ty">LLVM_ATTRIBUTE_WEAK</span>
+    ::<span class="ty">llvm</span>::<span class="ty">PassPluginLibraryInfo</span> <span class="fn">llvmGetPassPluginInfo</span>() {
+  <span class="kw">return</span> { LLVM_PLUGIN_API_VERSION, <span class="st">"MulByZero"</span>, <span class="st">"v0.1"</span>,
+    [](<span class="ty">PassBuilder</span> &amp;PB) {
+      PB.<span class="fn">registerPipelineParsingCallback</span>(
+        [](<span class="ty">StringRef</span> Name, <span class="ty">FunctionPassManager</span> &amp;FPM, <span class="kw">auto</span>) {
+          <span class="kw">if</span> (Name == <span class="st">"mul-by-zero"</span>) { FPM.<span class="fn">addPass</span>(<span class="ty">MulByZeroPass</span>()); <span class="kw">return true</span>; }
+          <span class="kw">return false</span>;
+        });
+    }
+  };
+}</pre></div></template>
+<template id="tpl-build">
+<h2>Build & Run — See Your Pass in Action</h2>
+<p class="tut-lead">Time to compile our pass and run it on real IR. We'll compare the before and after to verify it's working correctly.</p>
+
+<div class="tut-section-title">1. Rebuild after your code change</div>
+<div class="tut-code-block"><pre>cd build && make -j4
+<span class="cm"># Should print: [100%] Linking CXX shared module MyPass.so</span></pre></div>
+
+<div class="tut-section-title">2. Look at the BEFORE IR</div>
+<div class="tut-code-block"><pre>cat ../test.ll
+
+<span class="cm"># You'll see the unoptimized IR including:
+#   %mul = mul nsw i32 %0, 0    ← this should disappear
+#   %add = add nsw i32 %mul, %1</span></pre></div>
+
+<div class="tut-section-title">3. Run your pass</div>
+<div class="tut-code-block"><pre>opt -load-pass-plugin=./MyPass.so \
+    -passes="mul-by-zero" \
+    -S ../test.ll \        <span class="cm"># -S = output as text IR</span>
+    -o out.ll              <span class="cm"># save result</span>
+
+<span class="cm"># You'll see printed to stderr:
+# [MulByZero] removed mul in compute</span></pre></div>
+
+<div class="tut-section-title">4. Compare BEFORE and AFTER</div>
+<div class="tut-code-block"><pre>diff ../test.ll out.ll
+
+<span class="cm"># The mul line should be gone:
+# -  %mul = mul nsw i32 %0, 0
+# -  %add = add nsw i32 %mul, %1
+# +  %add = add nsw i32 0, %1    ← 0 substituted directly</span></pre></div>
+
+<div class="tut-section-title">5. Run it through the full pipeline</div>
+<div class="tut-code-block"><pre><span class="cm"># Chain your pass WITH standard O2 optimizations</span>
+opt -load-pass-plugin=./MyPass.so \
+    -passes="mul-by-zero,default&lt;O2&gt;" \
+    -S ../test.ll -o final.ll
+
+<span class="cm"># Your pass runs first, then O2 picks up where you left off
+# The constant 0 from your pass enables further folding</span>
+
+<span class="cm"># Compile the result to check it actually runs:</span>
+clang final.ll -o test_binary
+./test_binary
+echo "Exit code: $?"   <span class="cm"># should be 0 (0+y = y)</span></pre></div>
+
+<div class="tut-card tut-tip">
+  <div class="tut-card-title">🎉 It works! What just happened?</div>
+  <p>Your pass found <code>x * 0</code>, replaced it with <code>0</code>, deleted the mul instruction, and reported back to the pass manager. The subsequent O2 passes then saw a constant 0 in the add and could simplify that too. <strong>This is how real optimizations compose.</strong></p>
+</div></template>
+<template id="tpl-analysis">
+<h2>Using Analysis Passes</h2>
+<p class="tut-lead">Some transforms need information that takes computation to derive — like "does this pointer alias that one?" or "what loop is this block in?". Rather than recompute these yourself, you <em>request</em> them from the AnalysisManager.</p>
+
+<div class="tut-section-title">How it works</div>
+<div class="tut-code-block"><pre><span class="ty">PreservedAnalyses</span> <span class="fn">run</span>(<span class="ty">Function</span> &amp;F, <span class="ty">FunctionAnalysisManager</span> &amp;FAM) {
+
+  <span class="cm">// Ask FAM for alias analysis.
+  // FAM computes it once, then caches it for all passes.
+  // If another pass already computed it, you get the cached version — free.</span>
+  <span class="kw">auto</span> &amp;AA  = FAM.<span class="fn">getResult</span>&lt;<span class="ty">AAManager</span>&gt;(F);
+
+  <span class="cm">// Dominator tree: "does block A always run before block B?"</span>
+  <span class="kw">auto</span> &amp;DT  = FAM.<span class="fn">getResult</span>&lt;<span class="ty">DominatorTreeAnalysis</span>&gt;(F);
+
+  <span class="cm">// Loop info: what are the loops? what's the nesting?</span>
+  <span class="kw">auto</span> &amp;LI  = FAM.<span class="fn">getResult</span>&lt;<span class="ty">LoopAnalysis</span>&gt;(F);
+
+  <span class="cm">// Scalar evolution: what are the trip counts?</span>
+  <span class="kw">auto</span> &amp;SE  = FAM.<span class="fn">getResult</span>&lt;<span class="ty">ScalarEvolutionAnalysis</span>&gt;(F);
+  ...
+}</pre></div>
+
+<div class="tut-section-title">Example: use alias analysis to skip stores</div>
+<div class="tut-code-block"><pre><span class="kw">auto</span> &amp;AA = FAM.<span class="fn">getResult</span>&lt;<span class="ty">AAManager</span>&gt;(F);
+
+<span class="kw">for</span> (<span class="ty">BasicBlock</span> &amp;BB : F) {
+  <span class="ty">Value</span> *CachedPtr = <span class="kw">nullptr</span>;
+  <span class="ty">Value</span> *CachedVal = <span class="kw">nullptr</span>;
+
+  <span class="kw">for</span> (<span class="ty">Instruction</span> &amp;I : BB) {
+    <span class="kw">if</span> (<span class="kw">auto</span> *LI = <span class="fn">dyn_cast</span>&lt;<span class="ty">LoadInst</span>&gt;(&amp;I)) {
+      <span class="ty">Value</span> *Ptr = LI-&gt;<span class="fn">getPointerOperand</span>();
+      <span class="kw">if</span> (CachedPtr &amp;&amp; CachedPtr == Ptr) {
+        <span class="cm">// Same pointer — reuse the cached value</span>
+        LI-&gt;<span class="fn">replaceAllUsesWith</span>(CachedVal);
+        LI-&gt;<span class="fn">eraseFromParent</span>();
+      } <span class="kw">else</span> {
+        CachedPtr = Ptr;
+        CachedVal = LI;
+      }
+    } <span class="kw">else if</span> (<span class="kw">auto</span> *SI = <span class="fn">dyn_cast</span>&lt;<span class="ty">StoreInst</span>&gt;(&amp;I)) {
+      <span class="cm">// A store might clobber our cached load — check aliasing</span>
+      <span class="ty">MemoryLocation</span> StoreLoc = <span class="ty">MemoryLocation</span>::<span class="fn">get</span>(SI);
+      <span class="ty">MemoryLocation</span> CacheLoc(CachedPtr, <span class="ty">LocationSize</span>::<span class="fn">beforeOrAfterPointer</span>());
+      <span class="kw">if</span> (AA.<span class="fn">alias</span>(StoreLoc, CacheLoc) != <span class="ty">AliasResult</span>::NoAlias)
+        CachedPtr = <span class="kw">nullptr</span>;  <span class="cm">// invalidate — may have been written</span>
+    }
+  }
+}</pre></div>
+
+<div class="tut-section-title">Most useful analyses</div>
+<table class="data-table" style="margin-bottom:16px">
+<thead><tr><th>Analysis</th><th>Header</th><th>Answers</th></tr></thead>
+<tbody>
+<tr><td><code>AAManager</code></td><td>AliasAnalysis.h</td><td>Do two pointers alias?</td></tr>
+<tr><td><code>DominatorTreeAnalysis</code></td><td>Dominators.h</td><td>Does block A dominate B?</td></tr>
+<tr><td><code>LoopAnalysis</code></td><td>LoopInfo.h</td><td>What loops exist? What's nested?</td></tr>
+<tr><td><code>ScalarEvolutionAnalysis</code></td><td>ScalarEvolution.h</td><td>What is the induction variable formula?</td></tr>
+<tr><td><code>MemorySSAAnalysis</code></td><td>MemorySSA.h</td><td>Which store is this load reading from?</td></tr>
+</tbody>
+</table></template>
+<template id="tpl-test">
+<h2>Testing with FileCheck</h2>
+<p class="tut-lead">A pass you can't automatically test is a pass that will break silently. FileCheck is LLVM's built-in testing tool — it checks that opt's output matches patterns you specify as comments in the IR file.</p>
+
+<div class="tut-section-title">How FileCheck works</div>
+<div class="tut-code-block"><pre><span class="cm">; test/mul_zero.ll
+; ① The RUN line tells lit how to execute this test</span>
+<span class="cm">; RUN: opt -load-pass-plugin=%llvmplugindir/MyPass%shlibext \</span>
+<span class="cm">;     -passes="mul-by-zero" -S %s | FileCheck %s</span>
+<span class="cm">;                                               ↑</span>
+<span class="cm">;                        pipe opt's output into FileCheck</span>
+<span class="cm">;                        which checks this same file for CHECK: patterns</span>
+
+<span class="kw">define</span> <span class="ty">i32</span> <span class="fn">@test_mul_by_zero</span>(<span class="ty">i32</span> <span class="nm">%x</span>) {
+<span class="lb">entry:</span>
+  <span class="nm">%r</span> = <span class="kw">mul</span> <span class="ty">i32</span> <span class="nm">%x</span>, <span class="nm">0</span>      <span class="cm">; pass should eliminate this</span>
+  <span class="kw">ret</span> <span class="ty">i32</span> <span class="nm">%r</span>
+}
+<span class="cm">; CHECK-LABEL: @test_mul_by_zero  ← must see this function</span>
+<span class="cm">; CHECK-NOT: mul                   ← must NOT see any mul instruction</span>
+<span class="cm">; CHECK: ret i32 0                 ← must see "ret i32 0"</span></pre></div>
+
+<div class="tut-section-title">Common CHECK directives</div>
+<table class="data-table" style="margin-bottom:16px">
+<thead><tr><th>Directive</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>; CHECK: text</code></td><td>Output must contain "text" (in order)</td></tr>
+<tr><td><code>; CHECK-NOT: text</code></td><td>Output must NOT contain "text" between here and next CHECK</td></tr>
+<tr><td><code>; CHECK-LABEL: text</code></td><td>Like CHECK but also resets the scan position (use for function names)</td></tr>
+<tr><td><code>; CHECK-NEXT: text</code></td><td>Must appear on the very next non-empty line after previous CHECK</td></tr>
+<tr><td><code>; CHECK-SAME: text</code></td><td>Must appear on the same line as previous CHECK</td></tr>
+<tr><td><code>; CHECK-DAG: text</code></td><td>Can appear in any order relative to other CHECK-DAG patterns</td></tr>
+</tbody>
+</table>
+
+<div class="tut-section-title">Run tests with llvm-lit</div>
+<div class="tut-code-block"><pre><span class="cm"># Run all tests in test/ directory</span>
+llvm-lit test/ -v
+
+<span class="cm"># Run just one test file</span>
+llvm-lit test/mul_zero.ll -v
+
+<span class="cm"># If llvm-lit isn't installed, run FileCheck manually:</span>
+opt -load-pass-plugin=./MyPass.so \
+    -passes="mul-by-zero" \
+    -S test/mul_zero.ll | \
+    FileCheck test/mul_zero.ll
+echo "Exit: $?"   <span class="cm"># 0 = pass, non-zero = check failed</span></pre></div>
+
+<div class="tut-card tut-tip">
+  <div class="tut-card-title">💡 Test negative cases too</div>
+  <p>Always test that your pass does <em>not</em> transform things it shouldn't. A <code>mul i32 %x, %y</code> (non-zero operand) must NOT be changed. A CHECK-NOT for the result value verifies this.</p>
+</div></template>
+<template id="tpl-next">
+<h2>Next Steps</h2>
+<p class="tut-lead">You've written, built, run, and tested a real LLVM optimization pass. Here's where to go next.</p>
+
+<div class="tut-section-title">Extend MulByZero</div>
+<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:20px">
+  <div style="padding:12px 14px;background:var(--surface2);border-radius:7px;border-left:3px solid var(--blue)">
+    <div style="font-size:0.87rem;font-weight:600;color:var(--text);margin-bottom:3px">Add x * 1 → x</div>
+    <div style="font-size:0.82rem;color:var(--muted)">Detect when either operand is 1 and replace with the other operand directly</div>
+  </div>
+  <div style="padding:12px 14px;background:var(--surface2);border-radius:7px;border-left:3px solid var(--blue)">
+    <div style="font-size:0.87rem;font-weight:600;color:var(--text);margin-bottom:3px">Add x + 0 → x, x - 0 → x</div>
+    <div style="font-size:0.82rem;color:var(--muted)">Same pattern for add/sub with zero operands</div>
+  </div>
+  <div style="padding:12px 14px;background:var(--surface2);border-radius:7px;border-left:3px solid var(--blue)">
+    <div style="font-size:0.87rem;font-weight:600;color:var(--text);margin-bottom:3px">Handle x * 2 → x << 1 (strength reduction)</div>
+    <div style="font-size:0.82rem;color:var(--muted)">Use IRBuilder to emit a shift instead of a multiply</div>
+  </div>
+</div>
+
+<div class="tut-section-title">Study real LLVM passes</div>
+<div class="tut-code-block"><pre><span class="cm"># Shortest real pass to understand:</span>
+llvm/lib/Transforms/Scalar/DCE.cpp          <span class="cm"># dead code elim (~100 lines)</span>
+llvm/lib/Transforms/Utils/SimplifyCFG.cpp   <span class="cm"># CFG simplification</span>
+
+<span class="cm"># Most educational pass:</span>
+llvm/lib/Transforms/InstCombine/           <span class="cm"># thousands of peephole patterns</span>
+<span class="cm"># Read one .cpp file, find the pattern that matches something you understand</span>
+
+<span class="cm"># RISC-V specific (relevant to your team):</span>
+llvm/lib/Target/RISCV/RISCVISelLowering.cpp <span class="cm"># how C types map to RV instrs</span>
+llvm/lib/Target/RISCV/RISCVInsertVSETVLI.cpp <span class="cm"># RVV vsetvli insertion pass</span></pre></div>
+
+<div class="tut-section-title">Key documentation</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+  <div class="res-item"><div class="res-title">Writing an LLVM Pass (New PM)</div><div class="res-url">llvm.org/docs/WritingAnLLVMNewPMPass.html</div></div>
+  <div class="res-item"><div class="res-title">LLVM Language Reference (all opcodes)</div><div class="res-url">llvm.org/docs/LangRef.html</div></div>
+  <div class="res-item"><div class="res-title">LLVM Programmer's Manual (data structures)</div><div class="res-url">llvm.org/docs/ProgrammersManual.html</div></div>
+  <div class="res-item"><div class="res-title">PatternMatch.h (m_Zero, m_Mul, m_Value...)</div><div class="res-url">llvm.org/doxygen/PatternMatch_8h.html</div></div>
+</div></template>
+<template id="tpl-pr-ir">
+<p class="tut-lead">LLVM IR is the common language that all compiler passes read and write. Before you write a pass, you need to be able to read an IR file confidently. The good news: it's designed to be human-readable.</p>
+
+<div class="tut-section-title">How to get an IR file</div>
+<p class="tut-body">Any C/C++ file can be compiled to IR with one flag:</p>
+<div class="tut-code-block"><pre>clang -O0 -S -emit-llvm hello.c -o hello.ll
+# -O0 so no optimizations yet (we want raw IR)
+# -S  for text format (not binary .bc bitcode)
+# Open hello.ll in any text editor</pre></div>
+
+<div class="tut-section-title">Anatomy of an IR file</div>
+<div class="tut-code-block"><pre><span class="cm">; 1. Module-level metadata</span>
+source_filename = <span class="st">"hello.c"</span>
+target triple = <span class="st">"x86_64-pc-linux-gnu"</span>   <span class="cm">; your target machine</span>
+
+<span class="cm">; 2. A function definition</span>
+<span class="kw">define</span> <span class="ty">i32</span> <span class="fn">@add</span>(<span class="ty">i32</span> <span class="nm">%a</span>, <span class="ty">i32</span> <span class="nm">%b</span>) {
+<span class="lb">entry:</span>                              <span class="cm">; ← BasicBlock label</span>
+  <span class="nm">%result</span> = <span class="kw">add nsw</span> <span class="ty">i32</span> <span class="nm">%a</span>, <span class="nm">%b</span>   <span class="cm">; ← Instruction</span>
+  <span class="kw">ret</span> <span class="ty">i32</span> <span class="nm">%result</span>                 <span class="cm">; ← Terminator</span>
+}
+
+<span class="cm">; 3. A function declaration (external — from a library)</span>
+<span class="kw">declare</span> <span class="ty">i32</span> <span class="fn">@printf</span>(<span class="ty">ptr</span>, ...)</pre></div>
+
+<div class="tut-section-title">The type system</div>
+<table class="data-table" style="margin-bottom:16px">
+<thead><tr><th>IR type</th><th>Means</th><th>C equivalent</th></tr></thead>
+<tbody>
+<tr><td><code>i1</code></td><td>1-bit integer</td><td>bool</td></tr>
+<tr><td><code>i8</code></td><td>8-bit integer</td><td>char</td></tr>
+<tr><td><code>i32</code></td><td>32-bit integer</td><td>int</td></tr>
+<tr><td><code>i64</code></td><td>64-bit integer</td><td>long</td></tr>
+<tr><td><code>float</code></td><td>32-bit float</td><td>float</td></tr>
+<tr><td><code>double</code></td><td>64-bit float</td><td>double</td></tr>
+<tr><td><code>ptr</code></td><td>opaque pointer</td><td>void*</td></tr>
+<tr><td><code>[10 x i32]</code></td><td>array of 10 ints</td><td>int[10]</td></tr>
+<tr><td><code>&lt;4 x float&gt;</code></td><td>SIMD vector</td><td>__m128</td></tr>
+</tbody>
+</table>
+
+<div class="tut-section-title">Every instruction follows one pattern</div>
+<div class="tut-code-block"><pre><span class="nm">%result</span> = <span class="kw">opcode</span> <span class="ty">type</span> operand1, operand2
+<span class="cm">#         ↑        ↑    ↑         ↑</span>
+<span class="cm"># dest-reg opcode  type operands</span>
+
+<span class="nm">%3</span> = <span class="kw">add nsw</span> <span class="ty">i32</span> <span class="nm">%1</span>, <span class="nm">%2</span>    <span class="cm">; integer add, no signed wrap</span>
+<span class="nm">%4</span> = <span class="kw">mul</span>     <span class="ty">i32</span> <span class="nm">%3</span>, <span class="nm">5</span>     <span class="cm">; multiply by constant 5</span>
+<span class="nm">%5</span> = <span class="kw">icmp sgt</span> <span class="ty">i32</span> <span class="nm">%4</span>, <span class="nm">0</span>   <span class="cm">; signed greater-than compare</span>
+<span class="nm">%6</span> = <span class="kw">load</span> <span class="ty">i32</span>, <span class="ty">ptr</span> <span class="nm">%ptr</span>   <span class="cm">; load 32-bit int from memory</span>
+     <span class="kw">store</span> <span class="ty">i32</span> <span class="nm">%6</span>, <span class="ty">ptr</span> <span class="nm">%q</span>  <span class="cm">; store (no result — void)</span>
+     <span class="kw">br</span> <span class="ty">i1</span> <span class="nm">%5</span>, <span class="lb">%true</span>, <span class="lb">%false</span> <span class="cm">; conditional branch</span></pre></div>
+
+<div class="tut-card tut-tip">
+  <div class="tut-card-title">✅ You've got the basics!</div>
+  <p>You can now read an IR file and understand what each line means. As you encounter new opcodes, the <a href="https://llvm.org/docs/LangRef.html" style="color:var(--blue)">LLVM Language Reference</a> explains every one in detail.</p>
+</div></template>
+<template id="tpl-pr-ssa">
+<p class="tut-lead">SSA is the key property of LLVM IR: <strong>every virtual register is assigned exactly once.</strong> This sounds like a restriction, but it makes optimization dramatically easier — because you can always tell <em>exactly</em> where a value comes from.</p>
+
+<div class="tut-section-title">Why SSA?</div>
+<div class="tut-compare">
+  <div class="tut-compare-col">
+    <div class="tut-compare-head" style="color:var(--red)">Non-SSA (normal C)</div>
+    <div class="tut-code-block"><pre>x = 1;
+x = x + 2;  // x reassigned
+x = x * 3;  // x reassigned again
+// Which 'x' does each use refer to?
+// You must track flow manually.</pre></div>
+  </div>
+  <div class="tut-compare-col">
+    <div class="tut-compare-head" style="color:var(--green)">SSA (LLVM IR)</div>
+    <div class="tut-code-block"><pre><span class="nm">%x1</span> = <span class="kw">add</span> <span class="ty">i32</span> <span class="nm">0</span>, <span class="nm">1</span>    <span class="cm">; x=1</span>
+<span class="nm">%x2</span> = <span class="kw">add</span> <span class="ty">i32</span> <span class="nm">%x1</span>, <span class="nm">2</span>  <span class="cm">; x+2</span>
+<span class="nm">%x3</span> = <span class="kw">mul</span> <span class="ty">i32</span> <span class="nm">%x2</span>, <span class="nm">3</span>  <span class="cm">; x*3</span>
+<span class="cm">; Each value has ONE definition.
+; Follow uses backward → always
+; find the exact definition.</span></pre></div>
+  </div>
+</div>
+
+<div class="tut-section-title">The phi node problem: branches</div>
+<p class="tut-body">What happens when control flow merges? Two paths define different values for "x". In SSA, the answer is a <strong>phi node</strong> — it picks the value based on which predecessor block we came from:</p>
+<div class="tut-code-block"><pre><span class="cm">; C code: if (cond) x = 1; else x = 2; use(x);</span>
+
+<span class="lb">then:</span>
+  <span class="nm">%x_then</span> = <span class="kw">add</span> <span class="ty">i32</span> <span class="nm">0</span>, <span class="nm">1</span>
+  <span class="kw">br</span> <span class="lb">%merge</span>
+<span class="lb">else:</span>
+  <span class="nm">%x_else</span> = <span class="kw">add</span> <span class="ty">i32</span> <span class="nm">0</span>, <span class="nm">2</span>
+  <span class="kw">br</span> <span class="lb">%merge</span>
+<span class="lb">merge:</span>
+  <span class="nm">%x</span> = <span class="kw">phi</span> <span class="ty">i32</span> [ <span class="nm">%x_then</span>, <span class="lb">%then</span> ], [ <span class="nm">%x_else</span>, <span class="lb">%else</span> ]
+  <span class="cm">;         ↑ "if we came from %then, x = %x_then
+  ;            if we came from %else, x = %x_else"</span></pre></div>
+
+<div class="tut-card tut-info">
+  <div class="tut-card-title">💡 Why this matters for pass writers</div>
+  <p>SSA means <strong>every <code>%value</code> has exactly one defining instruction</strong>. In your pass, you can call <code>V->getDefiningInstruction()</code> and get a single answer — no need to track all possible assignments. This is what makes constant propagation, dead code elimination, and value numbering tractable.</p>
+</div></template>
+<template id="tpl-pr-model">
+<p class="tut-lead">Everything in LLVM is organized in a strict 4-level hierarchy. Your pass will iterate over these levels. Understand the hierarchy first and the C++ API becomes obvious.</p>
+
+<div class="tut-section-title">The 4 levels</div>
+<div class="tut-code-block"><pre><span class="ty">Module</span>                          <span class="cm">// = one .ll file = one compilation unit</span>
+  └── <span class="ty">Function</span> <span class="fn">@add</span>            <span class="cm">// = one function definition</span>
+        └── <span class="ty">BasicBlock</span> <span class="lb">entry:</span>  <span class="cm">// = straight-line code, no branches inside</span>
+              └── <span class="ty">Instruction</span>  <span class="cm">// = one IR operation (%x = add i32 ...)</span></pre></div>
+
+<div class="tut-section-title">BasicBlock — the fundamental unit</div>
+<p class="tut-body">A BasicBlock is a sequence of instructions with <strong>exactly one entry point</strong> (at the top) and <strong>exactly one exit</strong> (the last instruction, called the terminator). No branches in the middle. This makes control flow analysis simple: you only need to look at terminators to understand the CFG.</p>
+<div class="tut-code-block"><pre><span class="lb">loop_header:</span>               <span class="cm">; ← entry: only reachable from predecessors' terminators</span>
+  <span class="nm">%i</span> = <span class="kw">phi</span> <span class="ty">i32</span> ...          <span class="cm">; first instruction is often a phi</span>
+  <span class="nm">%cond</span> = <span class="kw">icmp slt</span> <span class="ty">i32</span> <span class="nm">%i</span>, <span class="nm">10</span>
+  <span class="kw">br</span> <span class="ty">i1</span> <span class="nm">%cond</span>, <span class="lb">%body</span>, <span class="lb">%exit</span> <span class="cm">; ← terminator: ALWAYS last instruction</span></pre></div>
+
+<div class="tut-section-title">Iterating the hierarchy in C++</div>
+<div class="tut-code-block"><pre><span class="cm">// Module → Functions</span>
+<span class="kw">for</span> (<span class="ty">Function</span> &amp;F : M)
+  <span class="fn">errs</span>() &lt;&lt; <span class="st">"Function: "</span> &lt;&lt; F.<span class="fn">getName</span>() &lt;&lt; <span class="st">"\n"</span>;
+
+<span class="cm">// Function → BasicBlocks</span>
+<span class="kw">for</span> (<span class="ty">BasicBlock</span> &amp;BB : F)
+  <span class="fn">errs</span>() &lt;&lt; <span class="st">"  Block: "</span> &lt;&lt; BB.<span class="fn">getName</span>() &lt;&lt; <span class="st">"\n"</span>;
+
+<span class="cm">// BasicBlock → Instructions</span>
+<span class="kw">for</span> (<span class="ty">Instruction</span> &amp;I : BB)
+  I.<span class="fn">print</span>(<span class="fn">errs</span>()); <span class="cm">// prints the IR text of this instruction</span>
+
+<span class="cm">// Useful queries</span>
+F.<span class="fn">getName</span>()           <span class="cm">// StringRef — function name</span>
+F.<span class="fn">getParent</span>()         <span class="cm">// Module*</span>
+F.<span class="fn">arg_size</span>()          <span class="cm">// number of parameters</span>
+BB.<span class="fn">getParent</span>()        <span class="cm">// Function*</span>
+BB.<span class="fn">getTerminator</span>()    <span class="cm">// last instruction (always a branch/ret)</span>
+BB.<span class="fn">size</span>()             <span class="cm">// number of instructions</span>
+I.<span class="fn">getParent</span>()         <span class="cm">// BasicBlock*</span>
+I.<span class="fn">getType</span>()           <span class="cm">// Type* — the type of the result</span>
+I.<span class="fn">getNumOperands</span>()    <span class="cm">// how many operands it reads</span>
+I.<span class="fn">getOperand</span>(<span class="nm">0</span>)      <span class="cm">// Value* — first operand</span></pre></div></template>
+<template id="tpl-pr-usedef">
+<p class="tut-lead">In SSA, every value has <strong>one definition</strong> and <strong>zero or more uses</strong>. LLVM maintains bidirectional links so you can traverse in both directions instantly. This is the backbone of most optimizations.</p>
+
+<div class="tut-section-title">The two directions</div>
+<div class="tut-compare">
+  <div class="tut-compare-col">
+    <div class="tut-compare-head" style="color:var(--blue)">Def → Uses (forward)</div>
+    <p style="font-size:0.82rem;color:var(--muted);margin-bottom:8px">"Everyone who reads this value"</p>
+    <div class="tut-code-block"><pre><span class="cm">// V is a Value* (instruction, arg, etc.)</span>
+<span class="kw">for</span> (<span class="ty">User</span> *U : V-&gt;<span class="fn">users</span>()) {
+  <span class="cm">// U is something that uses V</span>
+  <span class="kw">if</span> (<span class="kw">auto</span> *I = <span class="fn">dyn_cast</span>&lt;<span class="ty">Instruction</span>&gt;(U))
+    I-&gt;<span class="fn">print</span>(<span class="fn">errs</span>());
+}
+
+<span class="cm">// Check if a value has no users:</span>
+<span class="kw">if</span> (V-&gt;<span class="fn">use_empty</span>()) {
+  <span class="cm">// This value is dead — safe to delete</span>
+}</pre></div>
+  </div>
+  <div class="tut-compare-col">
+    <div class="tut-compare-head" style="color:var(--green)">Use → Def (backward)</div>
+    <p style="font-size:0.82rem;color:var(--muted);margin-bottom:8px">"Where each operand was defined"</p>
+    <div class="tut-code-block"><pre><span class="cm">// I is an Instruction*</span>
+<span class="kw">for</span> (<span class="ty">Value</span> *Op : I-&gt;<span class="fn">operands</span>()) {
+  <span class="cm">// Op is a value this instruction reads</span>
+  <span class="kw">if</span> (<span class="kw">auto</span> *DefI = <span class="fn">dyn_cast</span>&lt;<span class="ty">Instruction</span>&gt;(Op))
+    <span class="cm">// DefI is the instruction that produced Op</span>
+  <span class="kw">if</span> (<span class="kw">auto</span> *Const = <span class="fn">dyn_cast</span>&lt;<span class="ty">Constant</span>&gt;(Op))
+    <span class="cm">// Op is a compile-time constant</span>
+  <span class="kw">if</span> (<span class="kw">auto</span> *Arg = <span class="fn">dyn_cast</span>&lt;<span class="ty">Argument</span>&gt;(Op))
+    <span class="cm">// Op is a function parameter</span>
+}</pre></div>
+  </div>
+</div>
+
+<div class="tut-section-title">The most important operation: replaceAllUsesWith</div>
+<div class="tut-code-block"><pre><span class="cm">// This single call rewires ALL uses of OldV to point to NewV.
+// It's the core of almost every optimization transform.</span>
+
+OldV-&gt;<span class="fn">replaceAllUsesWith</span>(NewV);
+
+<span class="cm">// Example: replace a computation with a constant
+// Before: %r = mul i32 %x, 0   (used in 5 places)
+// After:  all 5 users now point to constant 0</span>
+<span class="ty">Value</span> *Zero = <span class="ty">ConstantInt</span>::<span class="fn">get</span>(MulInstr-&gt;<span class="fn">getType</span>(), <span class="nm">0</span>);
+MulInstr-&gt;<span class="fn">replaceAllUsesWith</span>(Zero);
+MulInstr-&gt;<span class="fn">eraseFromParent</span>();  <span class="cm">// now safe to delete — 0 uses</span></pre></div></template>
+<template id="tpl-pr-cpp">
+<p class="tut-lead">LLVM uses modern C++17. You don't need to be a C++ expert, but these 6 patterns appear constantly. Learn them once and the codebase opens up.</p>
+
+<div class="tut-section-title">1. auto — let the compiler infer the type</div>
+<div class="tut-code-block"><pre><span class="cm">// Without auto (verbose):</span>
+<span class="ty">FunctionAnalysisManager</span>::<span class="ty">Result</span> &amp;AA = FAM.<span class="fn">getResult</span>&lt;<span class="ty">AAManager</span>&gt;(F);
+
+<span class="cm">// With auto (cleaner):</span>
+<span class="kw">auto</span> &amp;AA = FAM.<span class="fn">getResult</span>&lt;<span class="ty">AAManager</span>&gt;(F);
+<span class="cm">// auto deduces the type from the right-hand side</span></pre></div>
+
+<div class="tut-section-title">2. Range-for — iterate any container</div>
+<div class="tut-code-block"><pre><span class="cm">// Iterates over all BasicBlocks in function F</span>
+<span class="kw">for</span> (<span class="ty">BasicBlock</span> &amp;BB : F) { ... }
+
+<span class="cm">// & means "reference" — we modify BB directly, no copy</span>
+<span class="cm">// Use const& if you only read:</span>
+<span class="kw">for</span> (<span class="kw">const</span> <span class="ty">Instruction</span> &amp;I : BB) { ... }</pre></div>
+
+<div class="tut-section-title">3. dyn_cast — safe type checking + cast</div>
+<div class="tut-code-block"><pre><span class="cm">// dyn_cast: "is this object actually a LoadInst?"
+// Returns nullptr if wrong type — ALWAYS check!</span>
+<span class="kw">if</span> (<span class="kw">auto</span> *LI = <span class="fn">dyn_cast</span>&lt;<span class="ty">LoadInst</span>&gt;(&amp;I)) {
+  <span class="cm">// LI is a LoadInst* — safe to use LoadInst methods</span>
+  <span class="ty">Value</span> *Ptr = LI-&gt;<span class="fn">getPointerOperand</span>();
+}
+<span class="cm">// isa: just checks type, no cast</span>
+<span class="kw">if</span> (<span class="fn">isa</span>&lt;<span class="ty">ReturnInst</span>&gt;(&amp;I)) { <span class="cm">/* it's a ret */</span> }
+<span class="cm">// cast: when you KNOW the type (asserts in debug builds)</span>
+<span class="kw">auto</span> *BI = <span class="fn">cast</span>&lt;<span class="ty">BranchInst</span>&gt;(BB.<span class="fn">getTerminator</span>());</pre></div>
+
+<div class="tut-section-title">4. Lambda — anonymous functions</div>
+<div class="tut-code-block"><pre><span class="cm">// Lambdas are used in pass registration callbacks</span>
+PB.<span class="fn">registerPipelineParsingCallback</span>(
+  [](<span class="ty">StringRef</span> Name, <span class="ty">FunctionPassManager</span> &amp;FPM, <span class="kw">auto</span>) {
+  <span class="cm">//↑ [] = capture list (empty = no local vars captured)
+  //  (Name, FPM, auto) = parameters</span>
+    <span class="kw">if</span> (Name == <span class="st">"my-pass"</span>) {
+      FPM.<span class="fn">addPass</span>(<span class="ty">MyPass</span>());
+      <span class="kw">return true</span>;
+    }
+    <span class="kw">return false</span>;
+  });</pre></div>
+
+<div class="tut-section-title">5. SmallVector — the go-to container</div>
+<div class="tut-code-block"><pre><span class="cm">// Like std::vector but stores first N elements inline (no heap alloc)
+// Use it everywhere in passes — much faster for small collections</span>
+<span class="ty">SmallVector</span>&lt;<span class="ty">Instruction</span>*, <span class="nm">8</span>&gt; ToErase; <span class="cm">// first 8 inline, then heap</span>
+ToErase.<span class="fn">push_back</span>(&amp;I);
+<span class="kw">for</span> (<span class="ty">Instruction</span> *I : ToErase) I-&gt;<span class="fn">eraseFromParent</span>();</pre></div>
+
+<div class="tut-section-title">6. StringRef — a lightweight string view</div>
+<div class="tut-code-block"><pre><span class="cm">// StringRef points into existing string memory — no copy, no allocation
+// Most LLVM string APIs return StringRef</span>
+<span class="ty">StringRef</span> Name = F.<span class="fn">getName</span>();  <span class="cm">// StringRef into the function's name</span>
+<span class="kw">if</span> (Name == <span class="st">"main"</span>) { ... }   <span class="cm">// compare like a normal string</span>
+<span class="kw">if</span> (Name.<span class="fn">startswith</span>(<span class="st">"test_"</span>)) { ... }</pre></div></template>
+<template id="tpl-pr-cmake">
+<p class="tut-lead">You need just 10 lines of CMake to build an LLVM plugin. Here's the minimal setup explained line by line.</p>
+
+<div class="tut-section-title">The complete CMakeLists.txt, annotated</div>
+<div class="tut-code-block"><pre><span class="cm"># Minimum cmake version (3.20+ for good LLVM support)</span>
+cmake_minimum_required(VERSION 3.20)
+project(MyPass)            <span class="cm"># any name</span>
+
+<span class="cm"># Find the LLVM installation.
+# Set LLVM_DIR to wherever your llvm-config is, e.g.:
+#   cmake .. -DLLVM_DIR=/usr/lib/llvm-17/cmake
+#   cmake .. -DLLVM_DIR=$(llvm-config --cmakedir)</span>
+find_package(LLVM 17 REQUIRED CONFIG)
+
+<span class="cm"># Add LLVM headers to include path</span>
+include_directories(${LLVM_INCLUDE_DIRS})
+
+<span class="cm"># Build our pass as a shared library (.so / .dylib / .dll)</span>
+add_library(MyPass MODULE lib/MyPass.cpp)
+
+<span class="cm"># LLVM is built without RTTI (run-time type info).
+# Our plugin must match or linking will fail.</span>
+target_compile_options(MyPass PRIVATE -fno-rtti)
+
+<span class="cm"># Require C++17</span>
+target_compile_features(MyPass PRIVATE cxx_std_17)</pre></div>
+
+<div class="tut-section-title">Build commands</div>
+<div class="tut-code-block"><pre><span class="cm"># One-time setup</span>
+mkdir build && cd build
+cmake .. -DLLVM_DIR=$(llvm-config --cmakedir)
+
+<span class="cm"># Build (repeat after every code change)</span>
+make -j$(nproc)            <span class="cm"># Linux</span>
+make -j$(sysctl -n hw.ncpu)  <span class="cm"># macOS</span>
+
+<span class="cm"># The plugin appears as:</span>
+./MyPass.so    <span class="cm"># Linux</span>
+./MyPass.dylib <span class="cm"># macOS</span></pre></div>
+
+<div class="tut-section-title">Check your LLVM version</div>
+<div class="tut-code-block"><pre>llvm-config --version   <span class="cm"># should print 16, 17, 18...</span>
+clang --version         <span class="cm"># should match</span>
+
+<span class="cm"># Install on Ubuntu/Debian:</span>
+sudo apt install llvm-17-dev clang-17
+
+<span class="cm"># Install on macOS:</span>
+brew install llvm@17
+export PATH="$(brew --prefix llvm@17)/bin:$PATH"</pre></div></template>
+
+<template id="tpl-pr-dominance">
+<div class="tut-section-title">What is Dominance?</div>
+<p class="tut-body">Two nodes <strong>d</strong> and <strong>n</strong> in a CFG: <em>d dominates n</em> if <strong>every path from the entry point to n must pass through d</strong>. This is not about which paths are taken at runtime — it's a static property of the graph structure.</p>
+<div class="tut-code-block"><pre>entry → A → B → C → exit
+              ↘ D ↗
+
+; A dominates B, C, D (all paths from entry go through A)
+; B does NOT dominate C (entry→A→D→C skips B)
+; D does NOT dominate C (entry→A→B→C skips D)</pre></div>
+
+<div class="tut-section-title">Why it matters for passes</div>
+<p class="tut-body">In SSA, a value's definition must dominate all its uses. This tells you where you can legally <em>insert</em> a new definition: it must dominate every use of the value it produces. When you move or create instructions, you use the dominator tree to find valid insertion points.</p>
+
+<div class="tut-section-title">The dominator tree</div>
+<p class="tut-body">Every function has a <strong>dominator tree</strong>: a tree rooted at the entry block where each node's parent is its <em>immediate dominator</em> (idom) — the closest dominator. The tree compactly encodes all dominance relationships.</p>
+<div class="tut-code-block"><pre>#include "llvm/Analysis/Dominators.h"
+
+// Request the dominator tree from the AnalysisManager:
+auto &DT = FAM.getResult&lt;DominatorTreeAnalysis&gt;(F);
+
+// Does block A dominate block B?
+if (DT.dominates(A, B)) { ... }
+
+// Does instruction I1 dominate instruction I2?
+if (DT.dominates(I1, I2)) { ... }
+
+// Get the immediate dominator of block BB:
+BasicBlock *IDom = DT.getNode(BB)->getIDom()->getBlock();
+
+// Is BB reachable from the entry?
+if (DT.isReachableFromEntry(BB)) { ... }</pre></div>
+
+<div class="tut-section-title">Post-dominance</div>
+<p class="tut-body">The symmetric concept: <strong>p post-dominates n</strong> if every path from n to the function exit must pass through p. Useful for placing deallocation points, finding guaranteed-executed code after a point, and control-dependence analysis.</p>
+<div class="tut-card tut-tip">
+  <div class="tut-card-title">⚠ Loops change everything</div>
+  <p>Dominance and post-dominance have surprising behavior in loops. A block inside a loop may dominate an earlier block via the back-edge. Always verify your assumptions about dominance in the presence of loops, and prefer using LLVM's LoopInfo APIs for loop-specific reasoning.</p>
+</div>
+</template>
+
+<template id="tpl-pr-legality">
+<p class="tut-lead">Before applying any transformation, you must ask: <strong>does this preserve program semantics?</strong> Legality is the yes/no question. If the answer is no, determine what you need to prove first.</p>
+
+<div class="tut-section-title">NSW and NUW — Integer Overflow Flags</div>
+<p class="tut-body"><code>nsw</code> (No Signed Wrap) and <code>nuw</code> (No Unsigned Wrap) on arithmetic instructions declare that overflow is <em>undefined behavior</em>. This lets the compiler assume overflow never happens, enabling more rewrites.</p>
+<div class="tut-code-block"><pre>; Without NSW — wrapping is well-defined (modulo 2^32):
+%r = add i32 %x, 1         ; x=INT_MAX → wraps to INT_MIN (defined)
+
+; With NSW — overflow is UB, so compiler can assume it never happens:
+%r = add nsw i32 %x, 1     ; x=INT_MAX is undefined → optimizer can ignore
+
+; Example: "x * 2 == 2"  →  "x == 1"  (divide both sides by 2)
+; ONLY legal with NSW:
+%mul = mul nsw i32 %x, 2   ; if x=0x80000001: mul wraps → UB (NSW) ✓
+%cmp = icmp eq i32 %mul, 2
+; → becomes: icmp eq i32 %x, 1  (legal!)
+
+; WITHOUT nsw:
+%mul = mul i32 %x, 2       ; x=0x80000001 → ((x*2)%2^32)==2 but x≠1 ✗
+
+// API to check:
+if (BO->hasNoSignedWrap())   { /* NSW set */ }
+if (BO->hasNoUnsignedWrap()) { /* NUW set */ }</pre></div>
+
+<div class="tut-section-title">Fast-Math Flags (FMF)</div>
+<p class="tut-body">Floating-point operations have FMF that declare when certain mathematical assumptions hold. Without these flags, IEEE 754 strict semantics apply.</p>
+<div class="tut-code-block"><pre>; FMF on float operations:
+%r = fadd reassoc float %a, %b   ; reassoc: allow reordering (a+b+c may become a+c+b)
+%r = fadd ninf float %a, %b      ; ninf: no infinities → simplify inf checks
+%r = fadd nnan float %a, %b      ; nnan: no NaN inputs or outputs
+%r = fadd fast float %a, %b      ; fast: all FMF enabled
+
+; Without reassoc, "3.0 + a + 3.0 → a + 6.0" is ILLEGAL
+; (floating-point addition is not associative — rounding errors differ)
+; With reassoc flag, this rewrite is legal.
+
+// API:
+if (FPInstr->hasNoInfs())        { /* ninf set */ }
+if (FPInstr->hasAllowReassoc())  { /* reassoc set */ }
+if (FPInstr->isFast())           { /* all FMF */ }</pre></div>
+
+<div class="tut-section-title">Side Effects</div>
+<p class="tut-body">An instruction has side effects if executing it changes observable state beyond producing its result value. You must never reorder or eliminate instructions with side effects without proving it's safe.</p>
+<div class="tut-code-block"><pre>// Check for memory side effects:
+if (I.mayReadFromMemory())   { /* load, atomic, or call that reads */ }
+if (I.mayWriteToMemory())    { /* store, atomic, or call that writes */ }
+if (I.mayHaveSideEffects())  { /* any observable side effect */ }
+
+// Unknown/unmodeled side effects (calls to unknown functions):
+if (I.hasUnmodeledSideEffects()) { /* be conservative */ }
+
+// Safe to reorder around a call only if:
+// 1. The call has no unmodeled side effects, AND
+// 2. Alias analysis proves it doesn't touch the memory you care about</pre></div>
+
+<div class="tut-card tut-info">
+  <div class="tut-card-title">💡 The legality checklist</div>
+  <ul class="tut-list">
+    <li>Does the transformation preserve the result for all defined inputs?</li>
+    <li>If overflow is possible: is NSW/NUW set to make it undefined?</li>
+    <li>For floating-point: do the required FMF flags exist?</li>
+    <li>Are there side effects that constrain reordering?</li>
+    <li>Does the definition still dominate all uses after the transform?</li>
+  </ul>
+</div>
+</template>
+
+<template id="tpl-legality">
+<h2>Legality — Can You Apply This Transform?</h2>
+<p class="tut-lead">Every optimization must answer one question first: <strong>does this transformation preserve program semantics for all valid inputs?</strong> If not, you must prove additional conditions before proceeding.</p>
+
+<div class="tut-section-title">The core principle</div>
+<p class="tut-body">Legality is not about what happens at runtime — it's about what the compiler can prove statically. If a transformation is incorrect only for inputs that are already undefined behavior, it's still legal (because UB allows anything).</p>
+
+<div class="tut-section-title">Checking NSW/NUW before simplifying</div>
+<div class="tut-code-block"><pre>// Optimization: simplify (x * 2 == 2) → (x == 1)
+// This divides both sides by 2 — only legal if mul can't wrap!
+
+PreservedAnalyses run(Function &F, FunctionAnalysisManager &) {
+  for (BasicBlock &BB : F) {
+    for (Instruction &I : BB) {
+      auto *ICmp = dyn_cast&lt;ICmpInst&gt;(&I);
+      if (!ICmp || ICmp->getPredicate() != ICmpInst::ICMP_EQ) continue;
+
+      // Pattern: (x * 2 == 2)
+      auto *LHS = dyn_cast&lt;BinaryOperator&gt;(ICmp->getOperand(0));
+      auto *RHSConst = dyn_cast&lt;ConstantInt&gt;(ICmp->getOperand(1));
+      if (!LHS || !RHSConst) continue;
+      if (LHS->getOpcode() != Instruction::Mul) continue;
+
+      auto *Factor = dyn_cast&lt;ConstantInt&gt;(LHS->getOperand(1));
+      if (!Factor || !Factor->getValue().isPowerOf2()) continue;
+
+      // ⚠ LEGALITY CHECK: must have NSW (no signed wrap)
+      // Without NSW, x=0x80000001 → (x*2)%2^32==2 but x≠1
+      if (!LHS->hasNoSignedWrap()) {
+        // NOT legal to simplify — wrapping is defined behavior
+        continue;
+      }
+
+      // Now legal: divide both sides by the factor
+      APInt NewRHS = RHSConst->getValue().sdiv(Factor->getValue());
+      Value *NewConst = ConstantInt::get(RHSConst->getType(), NewRHS);
+      ICmp->setOperand(0, LHS->getOperand(0));  // replace mul with x
+      ICmp->setOperand(1, NewConst);             // replace 2 with 1
+    }
+  }
+  return PreservedAnalyses::none();
+}</pre></div>
+
+<div class="tut-section-title">Checking FMF before floating-point rewrites</div>
+<div class="tut-code-block"><pre>// Optimization: 3.0 + a + 3.0 → a + 6.0  (fold two constants)
+// ILLEGAL without reassoc flag — floating-point is not associative!
+
+if (auto *FAdd = dyn_cast&lt;BinaryOperator&gt;(&I)) {
+  if (FAdd->getOpcode() == Instruction::FAdd) {
+    // ⚠ LEGALITY: need reassoc flag to reorder fp additions
+    if (!FAdd->hasAllowReassoc()) {
+      // Cannot safely fold — strict IEEE 754 semantics required
+      continue;
+    }
+    // Now we can combine constant operands
+    foldFloatConstants(FAdd);
+  }
+}</pre></div>
+
+<div class="tut-section-title">Verifying dominance after inserting instructions</div>
+<div class="tut-code-block"><pre>// When you create a new instruction and insert it at a new location,
+// verify its definition still dominates all uses.
+
+auto &DT = FAM.getResult&lt;DominatorTreeAnalysis&gt;(F);
+
+// After inserting NewInstr before TargetInstr:
+NewInstr->insertBefore(TargetInstr);
+
+// Check all users are still dominated:
+for (User *U : NewInstr->users()) {
+  auto *UseInstr = cast&lt;Instruction&gt;(U);
+  assert(DT.dominates(NewInstr, UseInstr) &&
+         "Definition does not dominate use after insertion!");
+}</pre></div>
+
+<div class="tut-card tut-tip">
+  <div class="tut-card-title">🔧 Use Alive2 to verify legality</div>
+  <p>Alive2 (<a href="https://alive2.llvm.org" style="color:var(--blue)">alive2.llvm.org</a>) formally verifies whether an IR transformation is correct by finding counter-examples. Paste your before/after IR and it checks all possible inputs — including overflow edge cases. Indispensable for tricky arithmetic rewrites.</p>
+</div>
+</template>
+
+<template id="tpl-profitability">
+<h2>Profitability — Should You Apply This Transform?</h2>
+<p class="tut-lead">Legality says <em>can</em> you do the transform. Profitability asks <em>should</em> you. There's no universal answer — what's profitable for performance may be harmful for code size, and vice versa.</p>
+
+<div class="tut-section-title">The inlining dilemma</div>
+<p class="tut-body">Inlining eliminates call overhead and exposes optimization opportunities. But it increases code size, may thrash the instruction cache, and can push the register allocator into spill territory. The same transformation is <em>profitable</em> for throughput and <em>harmful</em> for code size.</p>
+
+<div class="tut-section-title">TargetTransformInfo (TTI) — the cost oracle</div>
+<p class="tut-body">TTI gives LLVM IR passes an estimate of how expensive instructions are on the target. Always use it rather than hardcoding cost assumptions — costs differ dramatically between x86, RISC-V, and embedded cores.</p>
+<div class="tut-code-block"><pre>#include "llvm/Analysis/TargetTransformInfo.h"
+
+PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
+  // Request TTI from the analysis manager
+  auto &TTI = FAM.getResult&lt;TargetIRAnalysis&gt;(F);
+
+  for (BasicBlock &BB : F) {
+    for (Instruction &I : BB) {
+      // Get estimated cost of this instruction
+      // CostKind: Throughput, Latency, CodeSize, SizeAndLatency
+      InstructionCost Cost = TTI.getInstructionCost(
+          &I, TargetTransformInfo::TCK_RecipThroughput);
+
+      if (!Cost.isValid()) {
+        // Instruction is invalid/unsupported on target
+        continue;
+      }
+
+      // InstructionCost supports arithmetic: cost1 + cost2, cost1 < cost2
+      // Don't unbox the value — manipulate through the API
+      errs() &lt;&lt; "Cost of " &lt;&lt; I &lt;&lt; ": " &lt;&lt; *Cost.getValue() &lt;&lt; "\n";
+    }
+  }
+  return PreservedAnalyses::all();
+}</pre></div>
+
+<div class="tut-section-title">BlockFrequencyInfo — which code is hot?</div>
+<p class="tut-body">Knowing how often a block executes guides profitability decisions. A 10% win in a cold block is less valuable than a 1% win in the hot loop body.</p>
+<div class="tut-code-block"><pre>#include "llvm/Analysis/BlockFrequencyInfo.h"
+
+auto &BFI = FAM.getResult&lt;BlockFrequencyAnalysis&gt;(F);
+
+for (BasicBlock &BB : F) {
+  BlockFrequency Freq = BFI.getBlockFreq(&BB);
+  // Higher = more frequently executed (relative to function entry)
+
+  // Prioritize transforms in hot blocks:
+  if (Freq > BFI.getBlockFreq(&F.getEntryBlock()) / 2) {
+    // This block executes at least 50% of the time — worth optimizing
+    applyAggressiveTransform(BB);
+  }
+}
+
+// View block frequencies:
+// opt -passes='print&lt;block-freq&gt;' input.ll</pre></div>
+
+<div class="tut-section-title">DataLayout — type sizes and alignment</div>
+<div class="tut-code-block"><pre>#include "llvm/IR/DataLayout.h"
+
+const DataLayout &DL = F.getParent()->getDataLayout();
+
+// How many bits does this type occupy?
+TypeSize bits = DL.getTypeSizeInBits(SomeType);
+
+// How many bytes in memory (with padding)?
+TypeSize bytes = DL.getTypeAllocSize(SomeType);
+
+// Preferred alignment for loads/stores:
+Align a = DL.getPrefTypeAlign(SomeType);
+
+// Is a load of this type naturally aligned?
+// (misaligned loads are slower on many targets)
+bool aligned = LoadInstr->getAlign() >= DL.getPrefTypeAlign(LoadedType);</pre></div>
+
+<div class="tut-section-title">Profitability heuristics: a practical guide</div>
+<table class="data-table" style="margin-bottom:16px">
+<thead><tr><th>Goal</th><th>Key metric</th><th>APIs to use</th></tr></thead>
+<tbody>
+<tr><td>Throughput (-O2/-O3)</td><td>TCK_RecipThroughput</td><td>TTI, BFI for hot/cold</td></tr>
+<tr><td>Code size (-Os)</td><td>TCK_CodeSize</td><td>TTI, hasMinSize()</td></tr>
+<tr><td>Min size (-Oz)</td><td>TCK_CodeSize + outlining</td><td>hasOptSize(), hasMinSize()</td></tr>
+<tr><td>Latency (embedded)</td><td>TCK_Latency</td><td>TTI, scheduling model</td></tr>
+</tbody>
+</table>
+<div class="tut-code-block"><pre>// Check optimization level:
+if (F.hasOptSize())  { /* -Os: optimize for size */ }
+if (F.hasMinSize())  { /* -Oz: minimize size aggressively */ }
+
+// Optimization level in new pass manager via the pipeline:
+// -passes="function(my-pass&lt;O2&gt;)" passes OptimizationLevel
+// to passes that accept it as a constructor arg</pre></div>
+</template>
+
+<template id="tpl-loops">
+<h2>Loops — Structure, Terminology, and LLVM APIs</h2>
+<p class="tut-lead">Most programs spend most of their runtime in loops. Understanding LLVM's loop representation is essential for writing loop-aware optimizations — from LICM to vectorization.</p>
+
+<div class="tut-section-title">Canonical loop anatomy</div>
+<div class="tut-code-block"><pre>; while (i < n) { body; i++; }
+
+preheader:                     ; ← NOT in loop; dominates loop
+  %n = load i32, ptr @limit    ;   loop-invariant code goes here
+  br label %header
+
+header:                        ; ← first block in loop; dominates ALL loop blocks
+  %i = phi i32 [0, %preheader], [%i.next, %latch]
+  %cond = icmp slt i32 %i, %n
+  br i1 %cond, label %body, label %exit   ; ← exiting block
+
+body:
+  ; ... loop body ...
+  br label %latch
+
+latch:                         ; ← has back-edge to header
+  %i.next = add i32 %i, 1
+  br label %header             ; ← back-edge
+
+exit:                          ; ← outside loop; successor of exiting block
+  ...</pre></div>
+
+<div class="tut-section-title">Key terms</div>
+<table class="data-table" style="margin-bottom:16px">
+<thead><tr><th>Term</th><th>Definition</th><th>In example above</th></tr></thead>
+<tbody>
+<tr><td>Preheader</td><td>Block before loop that dominates it; where to place hoisted code</td><td>preheader:</td></tr>
+<tr><td>Header</td><td>First block in loop; dominates all loop blocks</td><td>header:</td></tr>
+<tr><td>Exiting block</td><td>Loop block with a successor outside the loop</td><td>header: (has br to exit)</td></tr>
+<tr><td>Latch</td><td>Loop block with back-edge to header</td><td>latch:</td></tr>
+<tr><td>Exit block</td><td>Outside the loop; successor of an exiting block</td><td>exit:</td></tr>
+</tbody>
+</table>
+
+<div class="tut-section-title">LoopInfo API</div>
+<div class="tut-code-block"><pre>#include "llvm/Analysis/LoopInfo.h"
+
+PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
+  auto &LI = FAM.getResult&lt;LoopAnalysis&gt;(F);
+
+  // Iterate top-level loops (outermost)
+  for (Loop *L : LI) {
+    processLoop(L);
+  }
+  return PreservedAnalyses::all();
+}
+
+void processLoop(Loop *L) {
+  // Key blocks:
+  BasicBlock *Preheader = L->getLoopPreheader(); // nullptr if not canonical
+  BasicBlock *Header    = L->getHeader();
+  BasicBlock *Latch     = L->getLoopLatch();      // nullptr if multiple latches
+
+  // Loop properties:
+  unsigned Depth = L->getLoopDepth();  // 1 = outermost
+  bool IsInner = L->getSubLoops().empty(); // innermost = hottest
+
+  // All basic blocks in the loop:
+  for (BasicBlock *BB : L->blocks()) { ... }
+
+  // Is this block inside the loop?
+  if (L->contains(SomeBlock)) { ... }
+
+  // Recurse into nested loops:
+  for (Loop *SubLoop : L->getSubLoops()) {
+    processLoop(SubLoop);
+  }
+
+  // Canonical induction variable (if loop is in canonical form):
+  PHINode *IV = L->getCanonicalInductionVariable(); // nullptr if not canonical
+
+  // Trip count (if computable):
+  // Requires ScalarEvolutionAnalysis
+  auto &SE = FAM.getResult&lt;ScalarEvolutionAnalysis&gt;(F); // get SE
+  const SCEV *TripCount = SE.getBackedgeTakenCount(L);
+}</pre></div>
+
+<div class="tut-section-title">Normalizing loops with LoopSimplify</div>
+<p class="tut-body">Many loop optimizations require a <em>canonical</em> loop (single preheader, single latch, single backedge). Use LoopSimplify to normalize before your loop pass runs:</p>
+<div class="tut-code-block"><pre>// In your pass pipeline registration:
+PB.registerPipelineParsingCallback(
+  [](StringRef Name, FunctionPassManager &FPM, auto) {
+    if (Name == "my-loop-pass") {
+      // Ensure canonical form before our pass:
+      FPM.addPass(createFunctionToLoopPassAdaptor(
+        createLoopSimplifyPass()));
+      FPM.addPass(MyLoopPass());
+      return true;
+    }
+    return false;
+  });</pre></div>
+
+<div class="tut-card tut-tip">
+  <div class="tut-card-title">💡 Inner loops are hottest — optimize them first</div>
+  <p>Code in the innermost loop executes N times per outer loop iteration. A 10% speedup in the inner loop body is worth far more than the same speedup in the preheader. Always check <code>L->getSubLoops().empty()</code> and prioritize those loops.</p>
+</div>
+</template>
+
+<template id="tpl-constprop">
+<h2>Full Example: Constant Propagation Pass</h2>
+<p class="tut-lead">Constant propagation finds computations that produce a known constant value and replaces them — eliminating work and enabling further optimizations. This is a complete, realistic LLVM pass.</p>
+
+<div class="tut-section-title">The idea</div>
+<div class="tut-code-block"><pre>; Source: a = 2; b = 3; d = a + b + c + 3;
+; After constant propagation: d = 8 + c  (2+3+3 = 8)
+
+define i32 @compute(i32 %c) {
+  %a = add i32 0, 2          ; a = 2 (constant)
+  %b = add i32 0, 3          ; b = 3 (constant)
+  %t1 = add i32 %a, %b       ; t1 = 2+3 = 5 (foldable!)
+  %t2 = add i32 %t1, %c      ; t2 = 5 + c
+  %d  = add i32 %t2, 3       ; d = 5+c+3 = 8+c (more folding!)
+  ret i32 %d
+}</pre></div>
+
+<div class="tut-section-title">Key APIs: Constant, ConstantInt, APInt</div>
+<div class="tut-code-block"><pre>#include "llvm/IR/Constants.h"   // Constant, ConstantInt, ConstantFP
+#include "llvm/ADT/APInt.h"      // Arbitrary-Precision Integer
+
+// Check if a Value* is a constant integer:
+if (auto *CI = dyn_cast&lt;ConstantInt&gt;(V)) {
+  // Get the value as APInt (works for any bit-width):
+  const APInt &Val = CI->getValue();
+
+  // Arithmetic on APInt:
+  APInt Sum = Val + APInt(Val.getBitWidth(), 5);  // add 5
+  APInt Doubled = Val * APInt(Val.getBitWidth(), 2);
+
+  // Direct access (only if value fits):
+  int64_t  sval = CI->getSExtValue();  // sign-extended 64-bit
+  uint64_t uval = CI->getZExtValue();  // zero-extended 64-bit
+}
+
+// Create a new ConstantInt from an APInt:
+LLVMContext &Ctx = F.getContext();
+Value *NewConst = ConstantInt::get(Ctx, ResultAPInt);
+
+// Create from a type + value:
+Value *Zero32 = ConstantInt::get(Type::getInt32Ty(Ctx), 0);
+Value *Max64  = ConstantInt::get(Type::getInt64Ty(Ctx), UINT64_MAX);</pre></div>
+
+<div class="tut-section-title">The complete constant propagation pass</div>
+<div class="tut-code-block"><pre>#include "llvm/IR/Function.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/ADT/APInt.h"
+#include "llvm/IR/PassManager.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Passes/PassPlugin.h"
+#include "llvm/Support/raw_ostream.h"
+
+using namespace llvm;
+
+struct ConstantPropPass : public PassInfoMixin&lt;ConstantPropPass&gt; {
+
+  // Try to fold a BinaryOperator whose both operands are constants.
+  // Returns the folded constant, or nullptr if not foldable.
+  static ConstantInt *tryFold(BinaryOperator *BO) {
+    auto *LHS = dyn_cast&lt;ConstantInt&gt;(BO->getOperand(0));
+    auto *RHS = dyn_cast&lt;ConstantInt&gt;(BO->getOperand(1));
+    if (!LHS || !RHS) return nullptr;  // not both constants
+
+    // Only fold integer types (for simplicity)
+    if (!BO->getType()->isIntegerTy()) return nullptr;
+
+    const APInt &L = LHS->getValue();
+    const APInt &R = RHS->getValue();
+    APInt Result;
+
+    switch (BO->getOpcode()) {
+    case Instruction::Add:  Result = L + R;       break;
+    case Instruction::Sub:  Result = L - R;       break;
+    case Instruction::Mul:  Result = L * R;       break;
+    case Instruction::And:  Result = L & R;       break;
+    case Instruction::Or:   Result = L | R;       break;
+    case Instruction::Xor:  Result = L ^ R;       break;
+    case Instruction::Shl:
+      if (R.uge(L.getBitWidth())) return nullptr; // shift too large
+      Result = L.shl(R);                          break;
+    case Instruction::LShr:
+      if (R.uge(L.getBitWidth())) return nullptr;
+      Result = L.lshr(R);                         break;
+    case Instruction::AShr:
+      if (R.uge(L.getBitWidth())) return nullptr;
+      Result = L.ashr(R);                         break;
+    case Instruction::SDiv:
+      if (R.isZero()) return nullptr;              // division by zero
+      Result = L.sdiv(R);                         break;
+    case Instruction::UDiv:
+      if (R.isZero()) return nullptr;
+      Result = L.udiv(R);                         break;
+    default:
+      return nullptr;  // unsupported opcode
+    }
+
+    return ConstantInt::get(BO->getContext(), Result);
+  }
+
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &) {
+    bool Changed = false;
+
+    // Worklist: start with all binary operators
+    // We use a worklist because folding one instruction may expose
+    // another (e.g., after folding A, folding A+B becomes possible)
+    SmallVector&lt;BinaryOperator*, 16&gt; Worklist;
+    for (BasicBlock &BB : F)
+      for (Instruction &I : BB)
+        if (auto *BO = dyn_cast&lt;BinaryOperator&gt;(&I))
+          Worklist.push_back(BO);
+
+    while (!Worklist.empty()) {
+      BinaryOperator *BO = Worklist.pop_back_val();
+      if (!BO->getParent()) continue;  // already erased
+
+      ConstantInt *Folded = tryFold(BO);
+      if (!Folded) continue;
+
+      errs() &lt;&lt; "[ConstProp] folded: " &lt;&lt; *BO
+             &lt;&lt; "  →  " &lt;&lt; *Folded &lt;&lt; "\n";
+
+      // Add users to worklist — they may now be foldable too
+      for (User *U : BO->users())
+        if (auto *UBO = dyn_cast&lt;BinaryOperator&gt;(U))
+          Worklist.push_back(UBO);
+
+      // Replace all uses with the constant, delete the instruction
+      BO->replaceAllUsesWith(Folded);
+      BO->eraseFromParent();
+      Changed = true;
+    }
+
+    return Changed ? PreservedAnalyses::none()
+                   : PreservedAnalyses::all();
+  }
+};
+
+extern "C" LLVM_ATTRIBUTE_WEAK
+    ::llvm::PassPluginLibraryInfo llvmGetPassPluginInfo() {
+  return { LLVM_PLUGIN_API_VERSION, "ConstProp", "v0.1",
+    [](PassBuilder &PB) {
+      PB.registerPipelineParsingCallback(
+        [](StringRef Name, FunctionPassManager &FPM, auto) {
+          if (Name == "const-prop") {
+            FPM.addPass(ConstantPropPass());
+            return true;
+          }
+          return false;
+        });
+    }
+  };
+}</pre></div>
+
+<div class="tut-section-title">Test it</div>
+<div class="tut-code-block"><pre>; test_const.ll
+; RUN: opt -load-pass-plugin=./MyPass.so -passes="const-prop" -S %s | FileCheck %s
+
+define i32 @compute(i32 %c) {
+  %a  = add i32 0, 2        ; a = 2
+  %b  = add i32 0, 3        ; b = 3
+  %t1 = add i32 %a, %b      ; foldable: 2+3=5
+  %t2 = add i32 %t1, %c     ; not foldable (c unknown)
+  %d  = add i32 %t2, 3      ; t2+3 with t2=5+c, but t2 not constant
+  ret i32 %d
+}
+; CHECK-LABEL: @compute
+; CHECK-NOT: add i32 0, 2
+; CHECK-NOT: add i32 0, 3
+; CHECK: add i32 5, %c     ; t1+t2 simplified
+; or: CHECK: add i32 %c, 8 ; if further folding occurs</pre></div>
+
+<div class="tut-card tut-tip">
+  <div class="tut-card-title">✅ The worklist pattern</div>
+  <p>Using a worklist (rather than a single pass) is critical here. When you fold <code>%a = add 0, 2</code> into constant 2, the user <code>%t1 = add %a, %b</code> may now become foldable. Adding users back to the worklist ensures you catch cascading opportunities in one pass invocation.</p>
+</div>
+</template>
+
+<template id="tpl-jargon">
+<h2>Compiler Transformation Jargon</h2>
+<p class="tut-lead">Compiler engineers use precise vocabulary to describe transformations. Knowing these terms helps you read LLVM source, papers, and bug reports fluently.</p>
+
+<div class="tut-section-title">Instcombine / Peephole</div>
+<p class="tut-body">An <strong>instcombine</strong> takes a pattern of one or more instructions and rewrites them into a simpler or canonical form. It can reduce instruction count, replace expensive ops with cheaper ones, or normalize for downstream passes.</p>
+<div class="tut-code-block"><pre>; Examples of instcombine patterns:
+a = b * 2        →  a = b << 1        (cheaper on many targets)
+a = b + 0        →  a = b             (algebraic identity)
+a = b * 1        →  a = b
+a = b ^ b        →  a = 0             (XOR with self)
+a = b - b        →  a = 0
+a = b && true    →  a = b             (logical simplify)
+
+; LLVM's instcombine pass applies thousands of such rules.
+; You can view them all in: llvm/lib/Transforms/InstCombine/</pre></div>
+
+<div class="tut-section-title">Hoisting and Sinking</div>
+<div class="tut-code-block"><pre>; HOISTING: move code UP the CFG (typically out of a loop)
+; Before:
+loop:
+  %len = call i32 @strlen(%s)   ; computed every iteration
+  ...
+
+; After hoisting (LICM pass):
+preheader:
+  %len = call i32 @strlen(%s)   ; hoisted — computed once
+loop:
+  ...                            ; %len available, cheaper loop body
+
+; SINKING: move code DOWN the CFG (into branches that use it)
+; Before:
+entry:
+  %expensive = call i32 @big_computation()  ; always computed
+  br i1 %cond, label %use_it, label %skip_it
+use_it:
+  ret i32 %expensive
+skip_it:
+  ret i32 0
+
+; After sinking:
+entry:
+  br i1 %cond, label %use_it, label %skip_it
+use_it:
+  %expensive = call i32 @big_computation()  ; only computed when needed
+  ret i32 %expensive
+skip_it:
+  ret i32 0</pre></div>
+
+<div class="tut-section-title">Liveness</div>
+<p class="tut-body">A value is <strong>live</strong> at a program point if its definition reaches that point AND some future use of that value is reachable from that point. Dead values (no live range) can be eliminated.</p>
+<div class="tut-code-block"><pre>; %x is live from its definition until its last use:
+%x = add i32 %a, %b    ; ← x becomes live
+...
+%r = mul i32 %x, 2     ; ← x's last use; x dies after this
+
+; After last use, the register holding %x can be reused.
+; If %x has no uses at all → dead code → eliminated by DCE.</pre></div>
+
+<div class="tut-section-title">Folding</div>
+<p class="tut-body"><strong>Folding</strong> combines multiple operations into fewer operations. Constant folding (covered in the previous chapter) is a special case. More generally, instruction folding reduces chains of instructions into shorter equivalents.</p>
+<div class="tut-code-block"><pre>; Folding a chain of shifts + OR into a rotate:
+%t1 = lshr i32 %x, 8      ; x >> 8
+%t2 = shl  i32 %x, 24     ; x << 24
+%r  = or   i32 %t1, %t2   ; (x>>8) | (x<<24)
+; → fold to: %r = rotateright i32 %x, 8  (target-specific)</pre></div>
+
+<div class="tut-section-title">Fixed Point</div>
+<p class="tut-body">A pass reaches a <strong>fixed point</strong> when running it again produces no further changes. Some passes are designed to run until fixed point. In practice, LLVM caps iteration count to prevent infinite loops from oscillating transforms.</p>
+<div class="tut-code-block"><pre>// Fixed-point loop (with safety cap):
+bool Changed = true;
+int Iter = 0;
+while (Changed && Iter++ < 10) {  // cap at 10 iterations
+  Changed = false;
+  for (BasicBlock &BB : F)
+    for (Instruction &I : BB)
+      if (simplify(&I)) Changed = true;
+}
+// If Iter == 10, we may not have reached fixed point — that's OK.</pre></div>
+
+<div class="tut-section-title">Canonicalization</div>
+<p class="tut-body">Converting IR to a <strong>canonical form</strong> makes downstream passes simpler — they only need to handle one representation of equivalent constructs. LLVM's instcombine pass is largely about canonicalization: it picks one preferred form for each pattern so other passes don't need to handle all variants.</p>
+<div class="tut-code-block"><pre>; LLVM canonical forms (always prefer these):
+; Commutativity: constant on the right
+add i32 1, %x  →  add i32 %x, 1   (canonical: var first)
+
+; Comparison: normalize predicate
+icmp sgt i32 %a, %b  →  icmp slt i32 %b, %a  (slt preferred over sgt)
+
+; These canonical forms mean each pass only handles ONE case,
+; not all equivalent permutations.</pre></div>
+</template>
+
+</div>
+<script src="data-pipeline.js"></script>
+<script src="data-opts.js"></script>
+<script src="data-target.js"></script>
+<script src="data-tutorial.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
